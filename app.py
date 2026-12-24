@@ -23,10 +23,9 @@ META_PATH = INDEX_DIR / "index_meta.pkl"
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
 GROQ_MODELS = [
-    "llama-3.1-8b-instant",
-    "llama-3.3-70b-versatile",
-    "mixtral-8x7b-32768",
-    "gemma2-9b-it",
+    "openai/gpt-oss-20b",     # fast default (128K context)
+    "openai/gpt-oss-120b",    # strongest reasoning (128K context)
+    "qwen/qwen3.8-27b",       # strong multilingual / RAG (128K context)
 ]
 
 st.set_page_config(
@@ -132,7 +131,6 @@ def detect_heading(text: str) -> str:
         clean = line.strip()
         if not clean:
             continue
-        # Matches numbered headings ("1.2 Overview"), ALL CAPS, or short title lines
         if (
             re.match(r"^(\d+(\.\d+)*\.?\s+[A-Z]|Section\s+\d+|Chapter\s+\d+)", clean)
             or (clean.isupper() and 3 <= len(clean) <= 60)
@@ -335,7 +333,6 @@ def retrieve_filtered(
     if scope == "All Documents":
         return store.similarity_search(query, k=k)
 
-    # Pull a broader candidate set so metadata filtering returns up to k hits
     candidates = store.similarity_search(query, k=max(k * 6, 20))
     key = "source" if scope == "Specific Document" else "section"
     filtered = [doc for doc in candidates if doc.metadata.get(key) == selected_value]
@@ -423,7 +420,6 @@ if "messages" not in st.session_state:
 with st.sidebar:
     st.markdown("### ◈ Knowledge Base")
 
-    # Groq API Key (prefers Streamlit Secrets or env var, falls back to input)
     default_key = ""
     try:
         default_key = st.secrets.get("GROQ_API_KEY", "")
@@ -439,7 +435,6 @@ with st.sidebar:
             help="Set GROQ_API_KEY in Streamlit Secrets to avoid entering it each time.",
         )
 
-    # Model Selector
     selected_model = st.selectbox(
         "Groq Model",
         options=GROQ_MODELS,
@@ -449,7 +444,6 @@ with st.sidebar:
 
     st.divider()
 
-    # Document Uploader
     uploaded_files = st.file_uploader(
         "Upload Documents",
         type=["pdf", "docx", "txt", "md"],
@@ -476,7 +470,6 @@ with st.sidebar:
 
     st.divider()
 
-    # Scope / Filter Dropdowns
     meta = st.session_state.index_meta
     search_scope = st.selectbox(
         "Search Scope",
@@ -499,7 +492,6 @@ with st.sidebar:
 
     top_k = st.slider("Passages to retrieve", min_value=2, max_value=8, value=4)
 
-    # Compact status summary
     if meta.get("sources"):
         st.divider()
         st.caption(f"Indexed documents: **{len(meta['sources'])}**")
@@ -516,14 +508,12 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# Render chat history
 for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"])
         if msg.get("sources"):
             render_sources(msg["sources"])
 
-# Chat input
 if prompt := st.chat_input("Ask a question about your uploaded documents..."):
     if st.session_state.vectorstore is None:
         st.warning("Please upload and index at least one document in the sidebar first.")
@@ -533,12 +523,10 @@ if prompt := st.chat_input("Ask a question about your uploaded documents..."):
         st.warning("Please provide a Groq API key in the sidebar (or in Streamlit Secrets).")
         st.stop()
 
-    # Show user message
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(prompt)
 
-    # Retrieve & Answer
     with st.chat_message("assistant"):
         with st.spinner(f"Searching knowledge base & querying `{selected_model}`..."):
             docs = retrieve_filtered(
@@ -553,12 +541,17 @@ if prompt := st.chat_input("Ask a question about your uploaded documents..."):
                 answer = "No matching passages were found under the current filter. Try switching the scope to **All Documents**."
                 sources_payload = []
             else:
-                answer = generate_answer(
-                    api_key=groq_api_key,
-                    model_name=selected_model,
-                    question=prompt,
-                    docs=docs,
-                )
+                try:
+                    answer = generate_answer(
+                        api_key=groq_api_key,
+                        model_name=selected_model,
+                        question=prompt,
+                        docs=docs,
+                    )
+                except Exception as e:
+                    st.error(f"Groq API error: {e}")
+                    st.stop()
+
                 sources_payload = [
                     {
                         "source": d.metadata.get("source", "Unknown"),
